@@ -54,6 +54,16 @@ func main() {
 
 	deployment := normalizeDeployment(os.Getenv("INPUT_DEPLOYMENT"))
 	log.Infow("Using deployment", "deployment", deploymentLabel(deployment))
+	archive := os.Getenv("INPUT_IMAGE_TAR")
+	if archive != "" && (operation != "deploy" || deployment != "") {
+		log.Errorw("IMAGE_TAR requires deploy to production", nil)
+		os.Exit(1)
+	}
+	attributes, err := parseAttributes(os.Getenv("INPUT_ATTRIBUTES"))
+	if err != nil {
+		log.Errorw("Invalid attributes", err)
+		os.Exit(1)
+	}
 
 	workingDir := os.Getenv("INPUT_WORKING_DIRECTORY")
 	if workingDir == "" {
@@ -125,7 +135,7 @@ func main() {
 		for _, secret := range secretList {
 			secretParts := strings.SplitN(secret, "=", 2)
 			if len(secretParts) != 2 {
-				log.Errorw("Invalid secret format", nil, "secret", secret)
+				log.Errorw("Invalid secret format", nil)
 				os.Exit(1)
 			}
 
@@ -160,9 +170,9 @@ func main() {
 		if deployment != "" {
 			log.Infow("DEPLOYMENT is ignored for create; new agents are always created in production", "deployment", deployment)
 		}
-		createAgent(client, subdomain, secrets, workingDir, region)
+		createAgent(client, subdomain, secrets, workingDir, region, attributes)
 	case "deploy":
-		deployAgent(client, secrets, workingDir, deployment)
+		deployAgent(client, secrets, workingDir, deployment, archive, attributes)
 	case "promote":
 		promoteAgent(client, workingDir, deployment)
 	case "status":
@@ -255,6 +265,7 @@ func agentStatus(client *cloudagents.Client, workingDir string, deployment strin
 	}
 
 	found := false
+	expectedVersion := os.Getenv("INPUT_VERSION")
 	for _, agent := range res.Agents {
 		for _, regionalAgent := range agent.AgentDeployments {
 			if normalizeDeployment(regionalAgent.Deployment) != deployment {
@@ -266,6 +277,14 @@ func agentStatus(client *cloudagents.Client, workingDir string, deployment strin
 				return fmt.Errorf("agent id %s deployment %s is not running: %s", lkConfig.Agent.ID, deploymentLabel(deployment), regionalAgent.Status)
 			}
 			log.Infow("Agent status", "agent", lkConfig.Agent.ID, "deployment", deploymentLabel(deployment), "region", regionalAgent.Region, "status", regionalAgent.Status)
+			if expectedVersion != "" {
+				if regionalAgent.Version != expectedVersion {
+					return fmt.Errorf("agent region %s version %q does not match %q", regionalAgent.Region, regionalAgent.Version, expectedVersion)
+				}
+				if regionalAgent.Replicas < 1 || regionalAgent.Replicas < regionalAgent.MinReplicas {
+					return fmt.Errorf("agent region %s has insufficient ready replicas: %d", regionalAgent.Region, regionalAgent.Replicas)
+				}
+			}
 		}
 	}
 
@@ -276,20 +295,16 @@ func agentStatus(client *cloudagents.Client, workingDir string, deployment strin
 	return nil
 }
 
-func deployAgent(client *cloudagents.Client, secrets []*livekit.AgentSecret, workingDir string, deployment string) {
+func deployAgent(client *cloudagents.Client, secrets []*livekit.AgentSecret, workingDir string, deployment string, archive string, attributes map[string]string) {
 	lkConfig := mustLoadAgentConfig(workingDir)
 
-	if err := client.DeployAgentV2(
-		context.Background(),
-		lkConfig.Agent.ID,
-		os.DirFS(workingDir),
-		secrets,
-		nil, // attributes
-		deployment,
-		[]string{LiveKitTOMLFile},
-		os.Stderr,
-	); err != nil {
+	version, err := deployConfigured(context.Background(), client, lkConfig.Agent.ID, workingDir, deployment, archive, secrets, attributes)
+	if err != nil {
 		log.Errorw("Failed to deploy agent", err, "deployment", deploymentLabel(deployment))
+		os.Exit(1)
+	}
+	if err := writeBuildVersion(version); err != nil {
+		log.Errorw("Failed to write build version", err)
 		os.Exit(1)
 	}
 
@@ -313,7 +328,7 @@ func promoteAgent(client *cloudagents.Client, workingDir string, deployment stri
 	log.Infow("Agent promoted to production", "agent", lkConfig.Agent.ID, "deployment", deployment)
 }
 
-func createAgent(client *cloudagents.Client, subdomain string, secrets []*livekit.AgentSecret, workingDir string, region string) {
+func createAgent(client *cloudagents.Client, subdomain string, secrets []*livekit.AgentSecret, workingDir string, region string, attributes map[string]string) {
 	if _, err := os.Stat(fmt.Sprintf("%s/%s", workingDir, LiveKitTOMLFile)); err == nil {
 		log.Infow("livekit.toml already exists", "path", fmt.Sprintf("%s/%s", workingDir, LiveKitTOMLFile))
 		os.Exit(0)
@@ -328,7 +343,7 @@ func createAgent(client *cloudagents.Client, subdomain string, secrets []*liveki
 		os.DirFS(workingDir),
 		secrets,
 		regions,
-		nil, // attributes
+		attributes,
 		[]string{LiveKitTOMLFile},
 		os.Stderr,
 	)

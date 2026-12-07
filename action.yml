@@ -48,27 +48,63 @@ inputs:
     required: false
     default: ""
 
+  IMAGE_TAR:
+    description: Docker image archive path relative to the workspace; deploy to production only
+    required: false
+    default: ""
+  ATTRIBUTES:
+    description: JSON object mapping version attribute names to string values
+    required: false
+    default: ""
+  VERSION:
+    description: Exact version required by status and status-retry, with ready replicas
+    required: false
+    default: ""
+
+outputs:
+  build-version:
+    description: Server-generated version of a successfully pushed IMAGE_TAR
+    value: ${{ steps.deploy.outputs.build-version }}
+
 runs:
   using: composite
   steps:
     - name: Run LiveKit Cloud Agent Operation
+      id: deploy
       shell: bash
+      env:
+        GITHUB_ACTION_PATH: ${{ github.action_path }}
+        INPUT_OPERATION: ${{ inputs.OPERATION }}
+        INPUT_WORKING_DIRECTORY: ${{ inputs.WORKING_DIRECTORY }}
+        INPUT_TIMEOUT: ${{ inputs.TIMEOUT }}
+        INPUT_REGION: ${{ inputs.REGION }}
+        INPUT_DEPLOYMENT: ${{ inputs.DEPLOYMENT }}
+        INPUT_IMAGE_TAR: ${{ inputs.IMAGE_TAR }}
+        INPUT_ATTRIBUTES: ${{ inputs.ATTRIBUTES }}
+        INPUT_VERSION: ${{ inputs.VERSION }}
+        SLACK_TOKEN: ${{ inputs.SLACK_TOKEN }}
+        SLACK_CHANNEL: ${{ inputs.SLACK_CHANNEL }}
       run: |
-        VERSION="$(tr -d '[:space:]' < "${{ github.action_path }}/VERSION")"
+        IMAGE="$(tr -d '[:space:]' < "$GITHUB_ACTION_PATH/IMAGE")"
         docker run --rm \
           -v /tmp/shared:/tmp/shared \
-          -e INPUT_OPERATION="${{ inputs.OPERATION }}" \
-          -e INPUT_WORKING_DIRECTORY="${{ inputs.WORKING_DIRECTORY }}" \
-          -e INPUT_TIMEOUT="${{ inputs.TIMEOUT }}" \
-          -e INPUT_REGION="${{ inputs.REGION }}" \
-          -e INPUT_DEPLOYMENT="${{ inputs.DEPLOYMENT }}" \
-          -e SLACK_TOKEN="${{ inputs.SLACK_TOKEN }}" \
-          -e SLACK_CHANNEL="${{ inputs.SLACK_CHANNEL }}" \
-          -e LIVEKIT_URL="${{ env.LIVEKIT_URL }}" \
-          -e LIVEKIT_API_KEY="${{ env.LIVEKIT_API_KEY }}" \
-          -e LIVEKIT_API_SECRET="${{ env.LIVEKIT_API_SECRET }}" \
-          -e SECRET_LIST="${{ env.SECRET_LIST }}" \
-          -e GITHUB_RUN_ID="${{ github.run_id }}" \
-          -v "${{ github.workspace }}:/workspace" \
+          -e INPUT_OPERATION \
+          -e INPUT_WORKING_DIRECTORY \
+          -e INPUT_TIMEOUT \
+          -e INPUT_REGION \
+          -e INPUT_DEPLOYMENT \
+          -e INPUT_IMAGE_TAR \
+          -e INPUT_ATTRIBUTES \
+          -e INPUT_VERSION \
+          -e SLACK_TOKEN \
+          -e SLACK_CHANNEL \
+          -e LIVEKIT_URL \
+          -e LIVEKIT_API_KEY \
+          -e LIVEKIT_API_SECRET \
+          -e SECRET_LIST \
+          -e GITHUB_RUN_ID \
+          -e GITHUB_OUTPUT=/github/output \
+          -v "$GITHUB_OUTPUT:/github/output" \
+          -v "$GITHUB_WORKSPACE:/workspace" \
           -w "/workspace" \
-          "docker.io/livekit/cloud-agents-github-plugin:${VERSION}"
+          "$IMAGE"

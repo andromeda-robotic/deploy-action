@@ -225,6 +225,53 @@ An agent can have non-production deployments (for example `preview` or `dev`) al
           WORKING_DIRECTORY: test-agent
 ```
 
+### Deploy a Docker image archive
+
+Set `IMAGE_TAR` to a Docker archive (for example, from `docker save`) already
+present in the checked-out workspace. The path is relative to the workspace,
+not `WORKING_DIRECTORY`; that directory still supplies `livekit.toml`.
+Archive deployment supports `OPERATION: deploy` to production only. Other
+operations and non-production deployments are rejected before remote calls.
+Without `IMAGE_TAR`, create and deploy keep the upstream source-build path.
+
+```yaml
+      - name: Deploy prebuilt image
+        id: deploy
+        uses: andromeda-robotic/deploy-action@<commit>
+        env:
+          LIVEKIT_URL: ${{ secrets.LIVEKIT_URL }}
+          LIVEKIT_API_KEY: ${{ secrets.LIVEKIT_API_KEY }}
+          LIVEKIT_API_SECRET: ${{ secrets.LIVEKIT_API_SECRET }}
+        with:
+          OPERATION: deploy
+          WORKING_DIRECTORY: agent
+          IMAGE_TAR: artifacts/agent.tar
+          ATTRIBUTES: '{"commit":"${{ github.sha }}"}'
+      - name: Wait for this version
+        uses: andromeda-robotic/deploy-action@<commit>
+        env:
+          LIVEKIT_URL: ${{ secrets.LIVEKIT_URL }}
+          LIVEKIT_API_KEY: ${{ secrets.LIVEKIT_API_KEY }}
+          LIVEKIT_API_SECRET: ${{ secrets.LIVEKIT_API_SECRET }}
+        with:
+          OPERATION: status-retry
+          WORKING_DIRECTORY: agent
+          VERSION: ${{ steps.deploy.outputs.build-version }}
+          TIMEOUT: 10m
+```
+
+`ATTRIBUTES` must be a JSON object with string values. It is forwarded on source
+create/deploy and archive pushes. Supplied archive secrets are merged into the
+existing agent secrets without overwriting unspecified secrets.
+
+`build-version` is emitted only after a successful archive push and contains the
+server-generated version tag. Source builds do not emit this output because the
+SDK does not return their build version. `VERSION` affects only status checks:
+every region of the selected deployment must be `Running`, report exactly that
+version, and have at least one replica and at least `min_replicas` replicas.
+Without `VERSION`, the upstream status-only check is preserved. `TIMEOUT` retains
+its upstream behavior: it controls status-retry, not deployment duration.
+
 ## Inputs
 
 | Input | Description | Required | Default |
@@ -236,6 +283,9 @@ An agent can have non-production deployments (for example `preview` or `dev`) al
 | `SLACK_TOKEN` | Slack Bot Token for sending notifications | No | - |
 | `SLACK_CHANNEL` | Slack channel to send notifications to (e.g., `#general`) | No | - |
 | `TIMEOUT` | Timeout for the status-retry check | No | 5m |
+| `IMAGE_TAR` | Docker archive path relative to the workspace; production deploy only | No | `""` |
+| `ATTRIBUTES` | JSON object of string version attributes for create/deploy | No | `""` |
+| `VERSION` | Exact version and ready replicas required by status/status-retry | No | `""` |
 
 ## Environment Variables
 
@@ -288,7 +338,24 @@ And the checkout action should include the token:
 
 ## Release
 
-The release version lives in `VERSION`. The Makefile and action image tag both read from that file.
+The upstream release version lives in `VERSION` and is used by the Makefile.
+This fork's composite action reads its complete container reference from `IMAGE`,
+which accepts either a GHCR SHA tag or a digest-pinned reference.
+
+The publishing workflow runs tests, vet, and builds for pull requests. Only main
+branch pushes or manual runs on main publish
+`ghcr.io/andromeda-robotic/deploy-action:sha-<full-commit-sha>` using `GITHUB_TOKEN`
+with `packages: write`. It does not publish a mutable `latest` tag. After the first
+publish, replace the bootstrap `IMAGE` reference with the published SHA tag or,
+preferably, `ghcr.io/andromeda-robotic/deploy-action@sha256:<digest>`.
+
+**GHCR visibility is separate from repository visibility.** A newly published
+package is private by default; the workflow does not make it public. A package
+administrator must use the organization's Packages page, select `deploy-action`,
+then Package settings → Change visibility → Public. Only then can the composite
+action pull the image anonymously. The source label links the package to this
+repository for permissions; it does not change package visibility. Organization
+package-creation policy must also permit publication.
 
 This project shares the same **major** and **minor** version as server-sdk-go for compatibility. The deploy-action must always import server-sdk-go with matching major and minor versions.
 
