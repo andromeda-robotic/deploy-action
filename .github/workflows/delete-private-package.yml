@@ -1,0 +1,33 @@
+name: Delete the retired private action package
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  delete:
+    if: github.repository == 'andromeda-robotic/deploy-action' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete only the private package belonging to this repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          endpoint=orgs/andromeda-robotic/packages/container/deploy-action
+          package="$(gh api "$endpoint")"
+          jq -e '.name == "deploy-action" and .visibility == "private" and .repository.full_name == "andromeda-robotic/deploy-action"' <<< "$package"
+          jq '{name, visibility, repository: .repository.full_name}' <<< "$package"
+          gh api --method DELETE "$endpoint"
+          if result="$(gh api "$endpoint" 2>&1)"; then
+            echo "Package still exists after deletion" >&2
+            exit 1
+          fi
+          if [[ "$result" != *"HTTP 404"* ]]; then
+            printf '%s\n' "$result" >&2
+            exit 1
+          fi
+          echo "Verified: the retired private deploy-action package returns HTTP 404."
